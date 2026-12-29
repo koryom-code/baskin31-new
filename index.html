@@ -166,12 +166,13 @@ function render(){
       board.append(el('div',i,'s'+(o===undefined?'':` p${o} `+(o===me?'mine':'theirs'))+(i===31?' end':'')));
     }
     const title=S.phase==='over'?(S.winner===me?'🏆 승리했습니다!':'아쉽게 졌습니다'):(S.turn===me?'내 차례':`${S.names[S.turn]} 님의 차례`);
-    g.append(el('h2',title),el('p',S.msg),board);
+    g.append(el('h2',title),el('p',S.msg));
+    if(S.phase==='over')g.append(row(btn('다시 하기',()=>act('again'),false,'main')));
+    g.append(board);
     if(S.phase==='play')g.append(row(...[1,2,3].map(k=>{
       const nums=Array.from({length:k},(_,i)=>S.n+i+1);
       return btn(nums[k-1]>31?'-':nums.join(', '),()=>act('move',k),S.turn!==me||nums[k-1]>31);
     })));
-    else g.append(row(btn('다시 하기',()=>act('again'),false,'main')));
   }
   g.append(row(btn('나가기',()=>reset())));
 }
@@ -197,8 +198,6 @@ async function host(name){
     const room=db.ref('rooms/'+code);
     await room.set({host:uid});
     if(my!==sid)return room.remove();
-    await room.onDisconnect().remove();
-    if(my!==sid)return;
     const guest=room.child('guest'),action=room.child('act');
     leave=()=>{guest.off();action.off();room.onDisconnect().cancel();room.remove()};
     notice('');
@@ -210,6 +209,7 @@ async function host(name){
       const d=snap.val();
       if(!d){if(conn)reset('상대가 나갔습니다.');return}
       if(conn)return;
+      room.onDisconnect().remove();
       conn={send:m=>room.child('state').set(JSON.stringify(m.s)).catch(fail)};
       notice('');S=fresh([name,d.name]);sync();
     },fail);
@@ -240,6 +240,7 @@ async function join(name,code){
     leave=()=>{hostRef.off();state.off();guest.onDisconnect().cancel();guest.remove().catch(()=>{})};
     conn={send:m=>room.child('act').set({t:m.t,v:m.v??0,k:firebase.database.ServerValue.TIMESTAMP}).catch(fail)};
     hostRef.on('value',snap=>{if(my===sid&&!snap.exists())reset('방장과의 연결이 끊겼습니다.')},fail);
+    notice('방장의 응답을 기다리는 중… 방장이 게임 화면을 열어 두어야 합니다.');
     state.on('value',snap=>{if(my===sid&&snap.exists()){S=JSON.parse(snap.val());notice('');render()}},fail);
   }catch(e){if(my===sid)fail(e)}
 }
