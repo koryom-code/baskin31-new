@@ -63,12 +63,24 @@ dialog::backdrop{background:#0009}
   <form method="dialog"><button>닫기</button></form>
 </dialog>
 </main>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const HANDS=['✌️ 가위','✊ 바위','🖐️ 보'];
-const PREFIX='br31game-';
-let mode='solo',level=1,S=null,me=0,peer=null,conn=null,timer=null,roomCode='';
+/* ▼ Firebase 콘솔에서 복사한 설정값으로 바꿔 주세요 */
+const firebaseConfig={
+  apiKey:"AIzaSyDnF6oAnLo3KCrSHXF64BU_U_7ktkOp7XA",
+  authDomain:"br31-game.firebaseapp.com",
+  databaseURL:"https://br31-game-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId:"br31-game",
+  storageBucket:"br31-game.firebasestorage.app",
+  messagingSenderId:"788514627698",
+  appId:"1:788514627698:web:c95acef89cd827c525e2eb"
+};
+/* ▲ */
+let mode='solo',level=1,S=null,me=0,conn=null,timer=null,leave=null,sid=0;
 
 const fresh=names=>({phase:'rps',names,picks:[null,null],n:0,owner:[],turn:0,winner:null,msg:'가위바위보로 선공을 정합니다.'});
 const notice=t=>$('notice').textContent=t;
@@ -76,8 +88,8 @@ const nick=()=>{const v=$('nick').value.trim();if(!v){notice('닉네임을 먼�
 
 function reset(text=''){
   clearTimeout(timer);
-  const old=peer;peer=conn=S=null;roomCode='';me=0;
-  if(old)old.destroy();
+  sid++;const done=leave;leave=conn=S=null;me=0;
+  if(done)done();
   $('nick').disabled=false;
   $('game').hidden=true;
   $('soloMenu').hidden=mode!=='solo';
@@ -164,54 +176,72 @@ function render(){
   g.append(row(btn('나가기',()=>reset())));
 }
 
-/* 온라인 연결 */
-function host(name,tries=0){
-  const abc='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const code=Array.from({length:6},()=>abc[Math.floor(Math.random()*abc.length)]).join('');
+/* 온라인 연결 (Firebase) */
+async function connect(){
+  if(!window.firebase)throw Error('연결 도구를 불러오지 못했습니다. 새로고침해 주세요.');
+  if(firebaseConfig.apiKey.startsWith('여기'))throw Error('Firebase 설정값을 먼저 입력해야 합니다.');
+  if(!firebase.apps.length)firebase.initializeApp(firebaseConfig);
+  const user=firebase.auth().currentUser||(await firebase.auth().signInAnonymously()).user;
+  return {uid:user.uid,db:firebase.database()};
+}
+const fail=e=>reset(e.message&&/[가-힣]/.test(e.message)?e.message:'연결에 문제가 생겼습니다. 설정과 인터넷을 확인해 주세요.');
+
+async function host(name){
   enter();notice('방을 만드는 중…');
-  const p=peer=new Peer(PREFIX+code);
-  p.on('open',()=>{
-    if(p!==peer)return;
-    notice('');roomCode=code;
+  const my=sid;
+  try{
+    const {uid,db}=await connect();
+    if(my!==sid)return;
+    const abc='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const code=Array.from({length:6},()=>abc[Math.floor(Math.random()*abc.length)]).join('');
+    const room=db.ref('rooms/'+code);
+    await room.set({host:uid});
+    if(my!==sid)return room.remove();
+    await room.onDisconnect().remove();
+    if(my!==sid)return;
+    const guest=room.child('guest'),action=room.child('act');
+    leave=()=>{guest.off();action.off();room.onDisconnect().cancel();room.remove()};
+    notice('');
     const g=$('game');g.hidden=false;
     g.replaceChildren(el('p','친구에게 방 코드를 알려주세요.'),el('div',code,'code'),
       row(btn('코드 복사',()=>navigator.clipboard.writeText(code).then(()=>notice('복사했습니다.'),()=>notice('코드를 직접 적어 전달해 주세요.'))),btn('나가기',()=>reset())));
-  });
-  p.on('connection',c=>{
-    c.on('data',d=>{
-      if(p!==peer)return;
-      if(d.t==='join'){
-        if(conn&&conn!==c){c.send({t:'full'});return}
-        conn=c;notice('');
-        S=fresh([name,String(d.v||'손님').slice(0,10)]);sync();
-      }else if(c!==conn||!S)return;
-      else if(d.t==='rps')pick(1,d.v);
+    guest.on('value',snap=>{
+      if(my!==sid)return;
+      const d=snap.val();
+      if(!d){if(conn)reset('상대가 나갔습니다.');return}
+      if(conn)return;
+      conn={send:m=>room.child('state').set(JSON.stringify(m.s)).catch(fail)};
+      notice('');S=fresh([name,d.name]);sync();
+    },fail);
+    action.on('value',snap=>{
+      const d=snap.val();
+      if(my!==sid||!d||!S)return;
+      if(d.t==='rps')pick(1,d.v);
       else if(d.t==='move')move(1,d.v);
       else if(d.t==='again'&&S.phase==='over'){S=fresh(S.names);sync()}
-    });
-    c.on('close',()=>{if(c===conn)reset('상대가 나갔습니다.')});
-  });
-  p.on('error',e=>{
-    if(p!==peer)return;
-    if(e.type==='unavailable-id'&&tries<3){p.destroy();host(name,tries+1)}
-    else reset('연결에 문제가 생겼습니다. 다시 시도해 주세요.');
-  });
+    },fail);
+  }catch(e){if(my===sid)fail(e)}
 }
-function join(name,code){
+
+async function join(name,code){
   enter();notice('방에 입장하는 중…');me=1;
-  const p=peer=new Peer();
-  p.on('open',()=>{
-    const c=conn=p.connect(PREFIX+code,{reliable:true});
-    c.on('open',()=>c.send({t:'join',v:name}));
-    c.on('data',d=>{
-      if(p!==peer)return;
-      if(d.t==='full')return reset('방이 가득 찼습니다.');
-      if(d.t==='state'){clearTimeout(timer);S=d.s;notice('');render()}
-    });
-    c.on('close',()=>{if(p===peer)reset('방장과의 연결이 끊겼습니다.')});
-  });
-  p.on('error',e=>{if(p===peer)reset(e.type==='peer-unavailable'?'방을 찾을 수 없습니다. 코드를 확인해 주세요.':'연결에 문제가 생겼습니다. 다시 시도해 주세요.')});
-  timer=setTimeout(()=>{if(p===peer&&!S)reset('연결하지 못했습니다. 다른 네트워크에서 시도해 주세요.')},15000);
+  const my=sid;
+  try{
+    const {uid,db}=await connect();
+    if(my!==sid)return;
+    const room=db.ref('rooms/'+code),guest=room.child('guest'),hostRef=room.child('host'),state=room.child('state');
+    const found=(await hostRef.get()).exists();
+    if(my!==sid)return;
+    if(!found)return reset('방을 찾을 수 없습니다. 코드를 확인해 주세요.');
+    try{await guest.set({uid,name})}catch(e){if(my===sid)reset('입장할 수 없습니다. 방이 가득 찼을 수 있어요.');return}
+    if(my!==sid)return guest.remove();
+    await guest.onDisconnect().remove();
+    if(my!==sid)return;
+    leave=()=>{hostRef.off();state.off();guest.onDisconnect().cancel();guest.remove().catch(()=>{})};
+    conn={send:m=>room.child('act').set({t:m.t,v:m.v??0,k:firebase.database.ServerValue.TIMESTAMP}).catch(fail)};
+    hostRef.on('value',snap=>{if(my===sid&&!snap.exists())reset('방장과의 연결이 끊겼습니다.')},fail);
+    state.on('value',snap=>{if(my===sid&&snap.exists()){S=JSON.parse(snap.val());notice('');render()}},fail);
+  }catch(e){if(my===sid)fail(e)}
 }
 
 $('mSolo').onclick=()=>setMode('solo');
@@ -219,8 +249,8 @@ $('mOnline').onclick=()=>setMode('online');
 $('ruleBtn').onclick=()=>$('rules').showModal();
 $('levels').onclick=e=>{const l=e.target.dataset.l;if(l===undefined)return;level=+l;[...$('levels').children].forEach(b=>b.className=b===e.target?'on':'')};
 $('start').onclick=()=>{const n=nick();if(!n)return;enter();S=fresh([n,'컴퓨터']);sync()};
-$('create').onclick=()=>{const n=nick();if(!n)return;if(!window.Peer)return notice('연결 도구를 불러오지 못했습니다. 새로고침해 주세요.');host(n)};
-$('join').onclick=()=>{const n=nick();if(!n)return;const c=$('code').value.trim().toUpperCase();if(c.length!==6)return notice('방 코드 6자리를 입력해 주세요.');if(!window.Peer)return notice('연결 도구를 불러오지 못했습니다. 새로고침해 주세요.');join(n,c)};
+$('create').onclick=()=>{const n=nick();if(!n)return;host(n)};
+$('join').onclick=()=>{const n=nick();if(!n)return;const c=$('code').value.trim().toUpperCase();if(c.length!==6)return notice('방 코드 6자리를 입력해 주세요.');join(n,c)};
 </script>
 </body>
 </html>
