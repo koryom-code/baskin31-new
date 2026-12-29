@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>베스킨라빈스 31</title>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&family=Gowun+Dodum&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#2a1024;--panel:#3a1a33;--line:#c9a46a;--cream:#f8efe6;--me:#f2a7b8;--op:#a9d8c5}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--cream);font:16px/1.6 'Gowun Dodum',sans-serif}
+main{max-width:460px;margin:auto;padding:20px 16px 48px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:3px double var(--line);padding-bottom:12px;margin-bottom:20px}
+h1{font:700 25px 'Gowun Batang',serif;margin:0;color:var(--line)}
+h2{font:700 20px 'Gowun Batang',serif;margin:4px 0 12px}
+label{display:block;margin-bottom:4px}
+input,button{font:inherit;color:var(--cream);border:1px solid var(--line);border-radius:6px;padding:11px 14px;background:transparent}
+input{width:100%;background:var(--panel)}
+button{cursor:pointer}
+button:hover:enabled{background:#52264a}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,input:focus-visible{outline:2px solid var(--me);outline-offset:2px}
+button.on,button.main{background:var(--line);color:var(--bg)}
+.row{display:flex;gap:8px;margin:10px 0}.row>*{flex:1}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin-top:16px;text-align:center}
+.code{font:700 38px 'Gowun Batang',serif;letter-spacing:.2em;color:var(--line)}
+.board{display:grid;grid-template-columns:repeat(7,1fr);gap:7px;margin:14px 0}
+.s{aspect-ratio:1;border-radius:50%;border:1px solid #c9a46a66;display:grid;place-items:center;font-family:'Gowun Batang',serif}
+.s.p0,.s.p1{color:var(--bg);border:0}
+.s.mine{background:var(--me)}.s.theirs{background:var(--op)}
+.s.end{border:2px solid var(--line)}
+.tag{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:5px}
+dialog{background:var(--panel);color:var(--cream);border:1px solid var(--line);border-radius:14px;max-width:380px;width:90%}
+dialog::backdrop{background:#0009}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header><h1>베스킨라빈스 31</h1><button id="ruleBtn">게임 규칙</button></header>
+<label for="nick">닉네임</label>
+<input id="nick" maxlength="10" placeholder="닉네임을 입력하세요">
+<div class="row">
+  <button id="mSolo" class="on">혼자 연습</button>
+  <button id="mOnline">온라인 게임</button>
+</div>
+<div id="soloMenu">
+  <div class="row" id="levels"><button data-l="0">쉬움</button><button data-l="1" class="on">보통</button><button data-l="2">어려움</button></div>
+  <div class="row"><button class="main" id="start">연습 시작</button></div>
+</div>
+<div id="onlineMenu" hidden>
+  <div class="row"><button class="main" id="create">방 만들기</button></div>
+  <div class="row"><input id="code" maxlength="6" placeholder="방 코드 6자리" aria-label="방 코드"><button id="join">입장하기</button></div>
+</div>
+<p id="notice" role="status"></p>
+<section id="game" class="box" hidden></section>
+<dialog id="rules">
+  <h2>게임 규칙</h2>
+  <p>1. 가위바위보에서 이긴 사람이 먼저 시작합니다.<br>
+  2. 번갈아 가며 1부터 순서대로 숫자를 1개에서 3개까지 부릅니다.<br>
+  3. 차례를 건너뛸 수는 없습니다.<br>
+  4. <b>31</b>을 부르는 사람이 집니다.</p>
+  <form method="dialog"><button>닫기</button></form>
+</dialog>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const HANDS=['✌️ 가위','✊ 바위','🖐️ 보'];
+const PREFIX='br31game-';
+let mode='solo',level=1,S=null,me=0,peer=null,conn=null,timer=null,roomCode='';
+
+const fresh=names=>({phase:'rps',names,picks:[null,null],n:0,owner:[],turn:0,winner:null,msg:'가위바위보로 선공을 정합니다.'});
+const notice=t=>$('notice').textContent=t;
+const nick=()=>{const v=$('nick').value.trim();if(!v){notice('닉네임을 먼저 입력해 주세요.');$('nick').focus()}return v};
+
+function reset(text=''){
+  clearTimeout(timer);
+  const old=peer;peer=conn=S=null;roomCode='';me=0;
+  if(old)old.destroy();
+  $('nick').disabled=false;
+  $('game').hidden=true;
+  $('soloMenu').hidden=mode!=='solo';
+  $('onlineMenu').hidden=mode!=='online';
+  notice(text);
+}
+function setMode(m){mode=m;$('mSolo').className=m==='solo'?'on':'';$('mOnline').className=m==='online'?'on':'';reset()}
+function enter(){$('nick').disabled=true;$('soloMenu').hidden=$('onlineMenu').hidden=true;notice('')}
+
+/* 게임 진행: 혼자 연습은 내 기기, 온라인은 방장 기기가 판정 */
+function pick(p,v){
+  if(!S||S.phase!=='rps'||S.picks[p]!==null||![0,1,2].includes(v))return;
+  S.picks[p]=v;
+  if(mode==='solo')S.picks[1]=Math.floor(Math.random()*3);
+  const [a,b]=S.picks;
+  if(a!==null&&b!==null){
+    const hands=`${S.names[0]} ${HANDS[a]}, ${S.names[1]} ${HANDS[b]}`;
+    if(a===b){S.msg=`${hands}. 비겼습니다. 다시!`;S.picks=[null,null]}
+    else{S.turn=(a-b+3)%3===1?0:1;S.phase='play';S.msg=`${hands}. ${S.names[S.turn]} 님이 먼저!`}
+  }
+  sync();
+}
+function move(p,k){
+  if(!S||S.phase!=='play'||S.turn!==p||![1,2,3].includes(k)||S.n+k>31)return;
+  const said=[];
+  for(let i=0;i<k;i++){S.owner.push(p);said.push(++S.n)}
+  S.msg=`${S.names[p]}: ${said.join(', ')}`;
+  if(S.n===31){S.phase='over';S.winner=1-p}else S.turn=1-p;
+  sync();
+}
+/* 컴퓨터: 말한 마지막 수를 4로 나눈 나머지가 2가 되면 필승 (…22, 26, 30) */
+function ai(){
+  const best=(2-S.n%4+4)%4;
+  const smart=Math.random()<[0,.6,1][level];
+  const max=Math.min(3,31-S.n);
+  let k;
+  if(smart&&best&&best<=max)k=best;
+  else{const safe=Math.max(1,Math.min(max,30-S.n));k=1+Math.floor(Math.random()*safe)}
+  move(1,k);
+}
+function sync(){
+  if(conn&&me===0){
+    const hide=S.phase==='rps'&&S.picks[0]!==null?[-1,S.picks[1]]:S.picks;
+    conn.send({t:'state',s:{...S,picks:hide}});
+  }
+  render();
+  clearTimeout(timer);
+  if(mode==='solo'&&S.phase==='play'&&S.turn===1)timer=setTimeout(ai,1100);
+}
+const act=(type,v)=>{
+  if(me===1)conn.send({t:type,v});
+  else if(type==='rps')pick(0,v);
+  else if(type==='move')move(0,v);
+  else{S=fresh(S.names);sync()}
+};
+
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function btn(text,fn,off,cls){const b=el('button',text,cls);b.disabled=!!off;b.onclick=fn;return b}
+function row(...c){const r=el('div',null,'row');r.append(...c);return r}
+function render(){
+  const g=$('game');g.hidden=false;g.replaceChildren();
+  const who=el('div');
+  S.names.forEach((n,i)=>{const s=el('span');const dot=el('i',null,'tag');dot.style.background=i===me?'var(--me)':'var(--op)';s.append(dot,n+(i===me?' (나)':''));s.style.margin='0 8px';who.append(s)});
+  g.append(who);
+  if(S.phase==='rps'){
+    g.append(el('h2','가위, 바위, 보'),el('p',S.msg));
+    const done=S.picks[me]!==null;
+    g.append(row(...HANDS.map((h,i)=>btn(h,()=>act('rps',i),done))));
+    if(done)g.append(el('p','상대의 선택을 기다리는 중…'));
+  }else{
+    const board=el('div',null,'board');
+    for(let i=1;i<=31;i++){
+      const o=S.owner[i-1];
+      board.append(el('div',i,'s'+(o===undefined?'':` p${o} `+(o===me?'mine':'theirs'))+(i===31?' end':'')));
+    }
+    const title=S.phase==='over'?(S.winner===me?'🏆 승리했습니다!':'아쉽게 졌습니다'):(S.turn===me?'내 차례':`${S.names[S.turn]} 님의 차례`);
+    g.append(el('h2',title),el('p',S.msg),board);
+    if(S.phase==='play')g.append(row(...[1,2,3].map(k=>{
+      const nums=Array.from({length:k},(_,i)=>S.n+i+1);
+      return btn(nums[k-1]>31?'-':nums.join(', '),()=>act('move',k),S.turn!==me||nums[k-1]>31);
+    })));
+    else g.append(row(btn('다시 하기',()=>act('again'),false,'main')));
+  }
+  g.append(row(btn('나가기',()=>reset())));
+}
+
+/* 온라인 연결 */
+function host(name,tries=0){
+  const abc='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const code=Array.from({length:6},()=>abc[Math.floor(Math.random()*abc.length)]).join('');
+  enter();notice('방을 만드는 중…');
+  const p=peer=new Peer(PREFIX+code);
+  p.on('open',()=>{
+    if(p!==peer)return;
+    notice('');roomCode=code;
+    const g=$('game');g.hidden=false;
+    g.replaceChildren(el('p','친구에게 방 코드를 알려주세요.'),el('div',code,'code'),
+      row(btn('코드 복사',()=>navigator.clipboard.writeText(code).then(()=>notice('복사했습니다.'),()=>notice('코드를 직접 적어 전달해 주세요.'))),btn('나가기',()=>reset())));
+  });
+  p.on('connection',c=>{
+    c.on('data',d=>{
+      if(p!==peer)return;
+      if(d.t==='join'){
+        if(conn&&conn!==c){c.send({t:'full'});return}
+        conn=c;notice('');
+        S=fresh([name,String(d.v||'손님').slice(0,10)]);sync();
+      }else if(c!==conn||!S)return;
+      else if(d.t==='rps')pick(1,d.v);
+      else if(d.t==='move')move(1,d.v);
+      else if(d.t==='again'&&S.phase==='over'){S=fresh(S.names);sync()}
+    });
+    c.on('close',()=>{if(c===conn)reset('상대가 나갔습니다.')});
+  });
+  p.on('error',e=>{
+    if(p!==peer)return;
+    if(e.type==='unavailable-id'&&tries<3){p.destroy();host(name,tries+1)}
+    else reset('연결에 문제가 생겼습니다. 다시 시도해 주세요.');
+  });
+}
+function join(name,code){
+  enter();notice('방에 입장하는 중…');me=1;
+  const p=peer=new Peer();
+  p.on('open',()=>{
+    const c=conn=p.connect(PREFIX+code,{reliable:true});
+    c.on('open',()=>c.send({t:'join',v:name}));
+    c.on('data',d=>{
+      if(p!==peer)return;
+      if(d.t==='full')return reset('방이 가득 찼습니다.');
+      if(d.t==='state'){clearTimeout(timer);S=d.s;notice('');render()}
+    });
+    c.on('close',()=>{if(p===peer)reset('방장과의 연결이 끊겼습니다.')});
+  });
+  p.on('error',e=>{if(p===peer)reset(e.type==='peer-unavailable'?'방을 찾을 수 없습니다. 코드를 확인해 주세요.':'연결에 문제가 생겼습니다. 다시 시도해 주세요.')});
+  timer=setTimeout(()=>{if(p===peer&&!S)reset('연결하지 못했습니다. 다른 네트워크에서 시도해 주세요.')},15000);
+}
+
+$('mSolo').onclick=()=>setMode('solo');
+$('mOnline').onclick=()=>setMode('online');
+$('ruleBtn').onclick=()=>$('rules').showModal();
+$('levels').onclick=e=>{const l=e.target.dataset.l;if(l===undefined)return;level=+l;[...$('levels').children].forEach(b=>b.className=b===e.target?'on':'')};
+$('start').onclick=()=>{const n=nick();if(!n)return;enter();S=fresh([n,'컴퓨터']);sync()};
+$('create').onclick=()=>{const n=nick();if(!n)return;if(!window.Peer)return notice('연결 도구를 불러오지 못했습니다. 새로고침해 주세요.');host(n)};
+$('join').onclick=()=>{const n=nick();if(!n)return;const c=$('code').value.trim().toUpperCase();if(c.length!==6)return notice('방 코드 6자리를 입력해 주세요.');if(!window.Peer)return notice('연결 도구를 불러오지 못했습니다. 새로고침해 주세요.');join(n,c)};
+</script>
+</body>
+</html>
